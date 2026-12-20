@@ -1,0 +1,408 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#111;color:#fff;font-family:sans-serif;overflow:hidden;display:flex;flex-direction:column;height:100vh}
+#top{padding:8px 10px;background:#1b1b1b;font-size:13px;color:#fc6;min-height:36px}
+#view{flex:0 0 46vh}
+#view canvas{display:block;touch-action:none}
+#panel{flex:1;overflow-y:auto;padding:8px;background:#181818}
+button,select,input[type=text]{min-height:48px;font-size:16px;margin:3px;padding:0 12px;border-radius:10px;border:0}
+button{background:#2d6cdf;color:#fff}
+button.on{background:#e8a317;color:#000}
+button.alt{background:#444}
+select,input[type=text]{background:#333;color:#fff}
+.row{display:flex;flex-wrap:wrap;align-items:center;margin-bottom:6px}
+#list{max-height:20vh;overflow-y:auto;display:flex;flex-wrap:wrap;margin-bottom:6px}
+#list button{min-height:42px;font-size:14px;background:#3a3a3a}
+input[type=color]{width:56px;height:48px;border:0;background:none;margin:3px}
+input[type=range]{flex:1;min-width:120px;height:48px}
+a{color:#7cf;margin:6px}
+.hint{font-size:12px;color:#999}
+</style></head><body>
+<div id="top"><span id="st">Memulai...</span></div>
+<div id="view"></div>
+<div id="panel">
+  <div id="conn" hidden>
+    <p>Hubungkan sekali ke folder utama game (yang berisi <b>models/gta3.img</b>). Setelah itu tersambung otomatis terus.</p>
+    <button id="pick" style="width:100%">Hubungkan folder game</button>
+  </div>
+  <div id="main" hidden>
+    <div class="row"><select id="imgsel" style="flex:1"></select><button class="alt" id="repick">Ganti folder</button></div>
+    <div class="row"><input type="text" id="q" placeholder="Cari karakter (mis. ryder, cj, swat)" style="flex:1"></div>
+    <div id="list"></div>
+    <div class="row"><b>Kamera:</b><button id="mrot" class="on">Putar/Zoom</button><button id="mpaint" class="alt">Lukis di model</button></div>
+    <div class="row"><input type="color" id="col" value="#ff0000"><input type="range" id="sz" min="1" max="64" value="10"><button id="undo" class="alt">Undo</button></div>
+    <div class="row"><select id="txsel" style="flex:1"></select><button id="imp">Impor PNG/JPG</button><button id="reset" class="alt">Reset</button></div>
+    <input type="file" id="fi" accept="image/*" hidden>
+    <div class="row"><button id="saveNow" class="alt">Simpan sekarang</button><a href="index.html">Modeler lama</a></div>
+    <div class="hint">Mode Lukis: geser jari di model untuk menggambar. Perubahan otomatis tersimpan ke game. Tekstur asli dicadangkan di Download/XkiSaport.</div>
+  </div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+const $=id=>document.getElementById(id);
+const st=t=>{$('st').textContent=t};
+const rU32=(dv,p)=>dv.getUint32(p,true);
+const cat=a=>{let n=0;a.forEach(x=>n+=x.length);const o=new Uint8Array(n);let p=0;a.forEach(x=>{o.set(x,p);p+=x.length});return o};
+const u32=a=>{const d=new DataView(new ArrayBuffer(a.length*4));a.forEach((v,i)=>d.setUint32(i*4,v>>>0,true));return new Uint8Array(d.buffer)};
+const chunk=(t,b,v)=>cat([u32([t,b.length,v]),b]);
+function bin(b){const s=atob(b),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u}
+function b64(u){let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)}
+function rd(path,off,len){const r=Android.readRange(path,off,len);if(r.startsWith('ERR:'))throw new Error(r);return bin(r)}
+function wr(path,off,u8){const r=Android.writeRange(path,off,b64(u8));if(r!=='OK')throw new Error(r)}
+function chunks(dv,s,e){const o=[];let p=s;while(p+12<=e){const t=rU32(dv,p),z=rU32(dv,p+4);if(p+12+z>e)break;o.push({type:t,size:z,ver:rU32(dv,p+8),start:p,data:p+12,end:p+12+z});p+=12+z}return o}
+function cstr(dv,s,e){let r='';for(let i=s;i<e;i++){const c=dv.getUint8(i);if(!c)break;r+=String.fromCharCode(c)}return r}
+
+/* ---------- 3D ---------- */
+const box=$('view');
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x2a2a2a);
+const cam=new THREE.PerspectiveCamera(50,1,0.01,1000);cam.position.set(1,1,3);
+const rd3=new THREE.WebGLRenderer({antialias:true});box.appendChild(rd3.domElement);
+function rs(){rd3.setSize(box.clientWidth,box.clientHeight);cam.aspect=box.clientWidth/box.clientHeight;cam.updateProjectionMatrix()}
+addEventListener('resize',rs);rs();
+scene.add(new THREE.GridHelper(10,20,0x666666,0x333333));
+const ctl=new OrbitControls(cam,rd3.domElement);ctl.enableDamping=true;
+const chr=new THREE.Group();scene.add(chr);
+
+/* ---------- IMG ---------- */
+let img={path:'',ents:[],map:{}};
+function openImg(path){
+  const h=rd(path,0,8);
+  if(String.fromCharCode(h[0],h[1],h[2],h[3])!=='VER2')throw new Error('Bukan IMG VER2');
+  const n=new DataView(h.buffer).getUint32(4,true);
+  const d=rd(path,8,n*32),dv=new DataView(d.buffer);
+  const ents=[],map={};
+  for(let i=0;i<n;i++){
+    let nm='';for(let k=0;k<24;k++){const c=d[i*32+8+k];if(!c)break;nm+=String.fromCharCode(c)}
+    const e={i,off:dv.getUint32(i*32,true),sz:dv.getUint16(i*32+4,true),name:nm.toLowerCase()};
+    ents.push(e);map[e.name]=e;
+  }
+  img={path,ents,map};
+}
+function entry(name){const e=img.map[name];return e?{e,u8:rd(img.path,e.off*2048,e.sz*2048)}:null}
+function trim(u8){const dv=new DataView(u8.buffer,u8.byteOffset);return u8.subarray(0,12+rU32(dv,4))}
+
+/* ---------- DFF ---------- */
+function parseDFF(u8){
+  const dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
+  if(rU32(dv,0)!==0x10)throw new Error('Bukan DFF');
+  const kids=chunks(dv,12,Math.min(12+rU32(dv,4),u8.length));
+  const gl=kids.find(c=>c.type===0x1A);
+  if(!gl)throw new Error('DFF tanpa geometri');
+  return chunks(dv,gl.data,gl.end).filter(c=>c.type===0x0F).map(g=>parseGeom(dv,g));
+}
+function parseGeom(dv,g){
+  const k=chunks(dv,g.data,g.end);let p=k[0].data;
+  const fl=rU32(dv,p),nT=rU32(dv,p+4),nV=rU32(dv,p+8);p+=16;
+  if(fl&0x01000000)throw new Error('Format native tidak didukung');
+  let nu=(fl>>16)&255;if(!nu)nu=(fl&4)?1:((fl&0x80)?2:0);
+  if(fl&8)p+=nV*4;
+  const UV=new Float32Array(nV*2);
+  for(let u=0;u<nu;u++){if(u===0)for(let i=0;i<nV*2;i++)UV[i]=dv.getFloat32(p+i*4,true);p+=nV*8}
+  const T=[];
+  for(let i=0;i<nT;i++){const q=p+i*8;T.push([dv.getUint16(q+2,true),dv.getUint16(q,true),dv.getUint16(q+6,true),dv.getUint16(q+4,true)])}
+  p+=nT*8+24;
+  const P=new Float32Array(nV*3);for(let i=0;i<nV*3;i++)P[i]=dv.getFloat32(p+i*4,true);p+=nV*12;
+  let N=null;
+  if(fl&0x10){N=new Float32Array(nV*3);for(let i=0;i<nV*3;i++)N[i]=dv.getFloat32(p+i*4,true)}
+  const mats=[];
+  const ml=k.find(c=>c.type===8);
+  if(ml)chunks(dv,ml.data,ml.end).filter(c=>c.type===7).forEach(m=>{
+    const mc=chunks(dv,m.data,m.end),ms=mc[0].data;
+    const color=[dv.getUint8(ms+4),dv.getUint8(ms+5),dv.getUint8(ms+6)];
+    let tex='';const tx=mc.find(c=>c.type===6);
+    if(tx){const s=chunks(dv,tx.data,tx.end).find(c=>c.type===2);if(s)tex=cstr(dv,s.data,s.end)}
+    mats.push({color,tex});
+  });
+  return {P,N,UV,T,mats};
+}
+
+/* ---------- DXT ---------- */
+const F1=0x31545844,F3=0x33545844,F5=0x35545844;
+function q565(c){return((c[0]>>3)<<11)|((c[1]>>2)<<5)|(c[2]>>3)}
+function d565(v){const r=(v>>11)&31,g=(v>>5)&63,b=v&31;return[r<<3|r>>2,g<<2|g>>4,b<<3|b>>2]}
+function decodeDXT(d,w,h,k){
+  const o=new Uint8ClampedArray(w*h*4),bs=k===1?8:16;let p=0;
+  for(let by=0;by<h;by+=4)for(let bx=0;bx<w;bx+=4,p+=bs){
+    const a=new Array(16).fill(255);let cp=p;
+    if(k===3){for(let i=0;i<8;i++){a[i*2]=(d[p+i]&15)*17;a[i*2+1]=(d[p+i]>>4)*17}cp=p+8}
+    if(k===5){
+      const a0=d[p],a1=d[p+1],t=[a0,a1];
+      if(a0>a1)for(let i=1;i<7;i++)t.push(((7-i)*a0+i*a1)/7);
+      else{for(let i=1;i<5;i++)t.push(((5-i)*a0+i*a1)/5);t.push(0,255)}
+      const b1=d[p+2]|d[p+3]<<8|d[p+4]<<16,b2=d[p+5]|d[p+6]<<8|d[p+7]<<16;
+      for(let i=0;i<8;i++){a[i]=t[(b1>>(3*i))&7];a[8+i]=t[(b2>>(3*i))&7]}
+      cp=p+8;
+    }
+    const c0=d[cp]|d[cp+1]<<8,c1=d[cp+2]|d[cp+3]<<8,A=d565(c0),B=d565(c1);
+    const four=k!==1||c0>c1;
+    const pal=four?[A,B,A.map((v,i)=>(2*v+B[i])/3),A.map((v,i)=>(v+2*B[i])/3)]:[A,B,A.map((v,i)=>(v+B[i])/2),null];
+    const ix=(d[cp+4]|d[cp+5]<<8|d[cp+6]<<16|d[cp+7]<<24)>>>0;
+    for(let i=0;i<16;i++){
+      const x=bx+(i&3),y=by+(i>>2);if(x>=w||y>=h)continue;
+      const c=pal[(ix>>>(2*i))&3],q=(y*w+x)*4;
+      if(c){o[q]=c[0];o[q+1]=c[1];o[q+2]=c[2];o[q+3]=a[i]}
+    }
+  }
+  return o;
+}
+function colorBlock(B,one,o,p){
+  let mn=[255,255,255],mx=[0,0,0],ha=false;
+  B.forEach(b=>{if(one&&b[3]<128){ha=true;return}for(let c=0;c<3;c++){if(b[c]<mn[c])mn[c]=b[c];if(b[c]>mx[c])mx[c]=b[c]}});
+  if(mx[0]<mn[0]){mn=[0,0,0];mx=[0,0,0]}
+  let c0=q565(mx),c1=q565(mn);
+  if(ha){if(c0>c1){const t=c0;c0=c1;c1=t}}else if(c0<c1){const t=c0;c0=c1;c1=t}
+  const A=d565(c0),C=d565(c1),four=one?c0>c1:true;
+  const pal=four?[A,C,A.map((v,i)=>(2*v+C[i])/3),A.map((v,i)=>(v+2*C[i])/3)]:[A,C,A.map((v,i)=>(v+C[i])/2)];
+  let idx=0;
+  B.forEach((b,i)=>{
+    let bi=3;
+    if(!(one&&b[3]<128)){bi=0;let bd=1e9;pal.forEach((c,j)=>{const d=(c[0]-b[0])**2+(c[1]-b[1])**2+(c[2]-b[2])**2;if(d<bd){bd=d;bi=j}})}
+    idx=(idx|(bi<<(2*i)))>>>0;
+  });
+  o[p]=c0&255;o[p+1]=c0>>8;o[p+2]=c1&255;o[p+3]=c1>>8;
+  o[p+4]=idx&255;o[p+5]=(idx>>>8)&255;o[p+6]=(idx>>>16)&255;o[p+7]=(idx>>>24)&255;
+}
+function encData(w,h,k,px){
+  if(k===0){const o=new Uint8Array(w*h*4);for(let i=0;i<w*h;i++){o[i*4]=px[i*4+2];o[i*4+1]=px[i*4+1];o[i*4+2]=px[i*4];o[i*4+3]=px[i*4+3]}return o}
+  const bs=k===1?8:16,o=new Uint8Array(Math.ceil(w/4)*Math.ceil(h/4)*bs);let p=0;
+  for(let by=0;by<h;by+=4)for(let bx=0;bx<w;bx+=4){
+    const B=[];
+    for(let i=0;i<16;i++){const x=Math.min(bx+(i&3),w-1),y=Math.min(by+(i>>2),h-1),q=(y*w+x)*4;B.push([px[q],px[q+1],px[q+2],px[q+3]])}
+    if(k===3){for(let i=0;i<8;i++)o[p+i]=(B[i*2][3]>>4)|((B[i*2+1][3]>>4)<<4);p+=8}
+    if(k===5){
+      const al=B.map(b=>b[3]),a0=Math.max(...al),a1=Math.min(...al),t=[a0,a1];
+      for(let i=1;i<7;i++)t.push(((7-i)*a0+i*a1)/7);
+      o[p]=a0;o[p+1]=a1;let b1=0,b2=0;
+      al.forEach((a,i)=>{let bi=0,bd=1e9;t.forEach((v,j)=>{const d=Math.abs(v-a);if(d<bd){bd=d;bi=j}});if(i<8)b1|=bi<<(3*i);else b2|=bi<<(3*(i-8))});
+      o[p+2]=b1&255;o[p+3]=(b1>>8)&255;o[p+4]=(b1>>16)&255;o[p+5]=b2&255;o[p+6]=(b2>>8)&255;o[p+7]=(b2>>16)&255;p+=8;
+    }
+    colorBlock(B,k===1,o,p);p+=8;
+  }
+  return o;
+}
+
+/* ---------- TXD ---------- */
+function parseTXD(u8){
+  const dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
+  if(rU32(dv,0)!==0x16)throw new Error('Bukan TXD');
+  const top={ver:rU32(dv,8)};
+  const kids=chunks(dv,12,Math.min(12+rU32(dv,4),u8.length));
+  const texs=[];
+  kids.forEach((c,i)=>{
+    if(c.type!==0x15)return;
+    const sc=chunks(dv,c.data,c.end)[0];let p=sc.data;
+    if(rU32(dv,p)!==9){texs.push({kid:i,name:'(platform tidak didukung)',kind:-1});return}
+    const t={kid:i,hs:p,sEnd:sc.end,cEnd:c.end,sver:sc.ver};
+    t.name=cstr(dv,p+8,p+40);
+    const rf=rU32(dv,p+72),d3d=rU32(dv,p+76);
+    t.w=dv.getUint16(p+80,true);t.h=dv.getUint16(p+82,true);
+    const depth=dv.getUint8(p+84);
+    p+=88;
+    if(d3d===F1)t.kind=1;else if(d3d===F3)t.kind=3;else if(d3d===F5)t.kind=5;
+    else if(rf&0x2000){t.kind='p';t.pal=u8.subarray(p,p+1024);p+=1024}
+    else if(rf&0x4000)t.kind=-1;
+    else if(depth===32)t.kind=0;else t.kind=-1;
+    const sz=rU32(dv,p);t.data=u8.subarray(p+4,p+4+sz);
+    if(t.kind!==-1)makeCanvas(t);
+    texs.push(t);
+  });
+  return {u8,top,kids,texs};
+}
+function decodeTex(t){
+  const {w,h}=t;
+  if(t.kind===1||t.kind===3||t.kind===5)return decodeDXT(t.data,w,h,t.kind);
+  const o=new Uint8ClampedArray(w*h*4);
+  if(t.kind===0){
+    let mx=0;
+    for(let i=0;i<w*h;i++){o[i*4]=t.data[i*4+2];o[i*4+1]=t.data[i*4+1];o[i*4+2]=t.data[i*4];o[i*4+3]=t.data[i*4+3];if(t.data[i*4+3]>mx)mx=t.data[i*4+3]}
+    if(!mx)for(let i=0;i<w*h;i++)o[i*4+3]=255;
+    return o;
+  }
+  for(let i=0;i<w*h;i++){const q=t.data[i]*4;o[i*4]=t.pal[q];o[i*4+1]=t.pal[q+1];o[i*4+2]=t.pal[q+2];o[i*4+3]=t.pal[q+3]}
+  return o;
+}
+function makeCanvas(t){
+  const c=document.createElement('canvas');c.width=t.w;c.height=t.h;
+  t.canvas=c;t.ctx=c.getContext('2d',{willReadFrequently:true});
+  t.ctx.putImageData(new ImageData(decodeTex(t),t.w,t.h),0,0);
+  t.orig=t.ctx.getImageData(0,0,t.w,t.h);
+  const tx=new THREE.CanvasTexture(c);
+  tx.flipY=false;tx.wrapS=tx.wrapT=THREE.RepeatWrapping;tx.colorSpace=THREE.SRGBColorSpace;
+  t.texture=tx;
+}
+function encodeNative(x,t){
+  const px=t.ctx.getImageData(0,0,t.w,t.h).data;
+  const hdr=x.u8.slice(t.hs,t.hs+88),hv=new DataView(hdr.buffer);
+  let k=t.kind;
+  if(k==='p'){
+    let al=false;for(let i=3;i<px.length;i+=4)if(px[i]<255){al=true;break}
+    k=al?3:1;
+    hv.setUint32(72,k===1?0x200:0x300,true);hv.setUint32(76,k===1?F1:F3,true);
+    hv.setUint8(84,16);hv.setUint8(86,4);hv.setUint8(87,8|(k===3?1:0));
+  }else hv.setUint32(72,hv.getUint32(72,true)&0x0F00,true);
+  hv.setUint8(85,1);
+  const data=encData(t.w,t.h,k,px);
+  const body=cat([hdr,u32([data.length]),data]);
+  const tail=x.u8.subarray(t.sEnd,t.cEnd);
+  return chunk(0x15,cat([chunk(1,body,t.sver),tail]),x.top.ver);
+}
+function buildTXD(x){
+  const parts=x.kids.map((c,i)=>{
+    const t=x.texs.find(t=>t.kid===i&&t.changed);
+    return t?encodeNative(x,t):x.u8.subarray(c.start,c.end);
+  });
+  const body=cat(parts);
+  return cat([u32([0x16,body.length,x.top.ver]),body]);
+}
+
+/* ---------- Tampilkan karakter ---------- */
+let cur='',txd=null,undo=[];
+function buildChar(geoms,texs){
+  while(chr.children.length){const o=chr.children.pop();o.geometry.dispose()}
+  const tmap={};texs.forEach(t=>{if(t.canvas)tmap[t.name.toLowerCase()]=t});
+  geoms.forEach(g=>{
+    const P=new Float32Array(g.P.length),N=g.N?new Float32Array(g.N.length):null;
+    for(let i=0;i<g.P.length;i+=3){
+      P[i]=g.P[i];P[i+1]=g.P[i+2];P[i+2]=-g.P[i+1];
+      if(N){N[i]=g.N[i];N[i+1]=g.N[i+2];N[i+2]=-g.N[i+1]}
+    }
+    const by={};g.T.forEach(t=>{(by[t[3]]=by[t[3]]||[]).push(t[0],t[1],t[2])});
+    Object.keys(by).forEach(mi=>{
+      const geo=new THREE.BufferGeometry();
+      geo.setAttribute('position',new THREE.BufferAttribute(P,3));
+      geo.setAttribute('uv',new THREE.BufferAttribute(g.UV,2));
+      geo.setIndex(by[mi]);
+      const m=g.mats[mi]||{color:[200,200,200],tex:''};
+      const t=m.tex?tmap[m.tex.toLowerCase()]:null;
+      const mat=new THREE.MeshBasicMaterial({side:THREE.DoubleSide,alphaTest:0.05});
+      if(t)mat.map=t.texture;else mat.color.setRGB(m.color[0]/255,m.color[1]/255,m.color[2]/255);
+      const mesh=new THREE.Mesh(geo,mat);mesh.userData.t=t||null;chr.add(mesh);
+    });
+  });
+  const bb=new THREE.Box3().setFromObject(chr);
+  const c=bb.getCenter(new THREE.Vector3()),s=bb.getSize(new THREE.Vector3()).length()||2;
+  ctl.target.copy(c);cam.position.set(c.x+s*0.5,c.y+s*0.15,c.z+s*0.9);
+  cam.near=s/100;cam.far=s*30;cam.updateProjectionMatrix();
+}
+function loadChar(n){
+  try{
+    st('Memuat '+n+'...');
+    const d=entry(n+'.dff');if(!d){st('DFF tidak ada');return}
+    const geoms=parseDFF(d.u8);
+    const x=entry(n+'.txd');
+    txd=null;let texs=[];
+    if(x){txd=parseTXD(trim(x.u8));txd.e=x.e;texs=txd.texs}
+    buildChar(geoms,texs);
+    cur=n;undo=[];
+    $('txsel').innerHTML=texs.filter(t=>t.canvas).map(t=>'<option>'+t.name+'</option>').join('');
+    st(n+': '+geoms.length+' bagian, '+texs.length+' tekstur'+(x?'':' (TXD tidak ada di IMG ini)'));
+  }catch(e){st('Gagal: '+e.message)}
+}
+
+/* ---------- Lukis ---------- */
+let paint=false,down=false,last=null,snap=new Set();
+function setMode(p){paint=p;ctl.enabled=!p;$('mrot').className=p?'alt':'on';$('mpaint').className=p?'on':'alt'}
+$('mrot').onclick=()=>setMode(false);$('mpaint').onclick=()=>setMode(true);
+const ray=new THREE.Raycaster();
+function hit(e){
+  const r=rd3.domElement.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1),cam);
+  return ray.intersectObjects(chr.children,false)[0];
+}
+function touch(t){t.texture.needsUpdate=true;t.dirty=true;t.changed=true}
+function dab(e){
+  const h=hit(e);
+  if(!h||!h.uv||!h.object.userData.t){last=null;return}
+  const t=h.object.userData.t;
+  if(!snap.has(t)){snap.add(t);undo.push({t,d:t.ctx.getImageData(0,0,t.w,t.h)});if(undo.length>8)undo.shift()}
+  const x=(((h.uv.x%1)+1)%1)*t.w,y=(((h.uv.y%1)+1)%1)*t.h,c=t.ctx;
+  c.strokeStyle=c.fillStyle=$('col').value;c.lineWidth=Number($('sz').value);c.lineCap='round';
+  if(last&&last.t===t&&Math.hypot(last.x-x,last.y-y)<t.w/4){c.beginPath();c.moveTo(last.x,last.y);c.lineTo(x,y);c.stroke()}
+  else{c.beginPath();c.arc(x,y,c.lineWidth/2,0,7);c.fill()}
+  last={t,x,y};touch(t);$('txsel').value=t.name;
+}
+const el=rd3.domElement;
+el.addEventListener('pointerdown',e=>{if(!paint)return;down=true;last=null;snap=new Set();el.setPointerCapture(e.pointerId);dab(e)});
+el.addEventListener('pointermove',e=>{if(paint&&down)dab(e)});
+el.addEventListener('pointerup',()=>{if(down){down=false;queueSave()}});
+function selTex(){return txd&&txd.texs.find(t=>t.canvas&&t.name===$('txsel').value)}
+$('undo').onclick=()=>{const u=undo.pop();if(!u){st('Tidak ada yang di-undo');return}u.t.ctx.putImageData(u.d,0,0);touch(u.t);queueSave()};
+$('reset').onclick=()=>{const t=selTex();if(!t)return;undo.push({t,d:t.ctx.getImageData(0,0,t.w,t.h)});t.ctx.putImageData(t.orig,0,0);touch(t);queueSave()};
+$('imp').onclick=()=>{if(!selTex()){st('Pilih karakter dan tekstur dulu');return}$('fi').click()};
+$('fi').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  const t=selTex();if(!t)return;
+  const im=new Image();
+  im.onload=()=>{
+    undo.push({t,d:t.ctx.getImageData(0,0,t.w,t.h)});
+    t.ctx.clearRect(0,0,t.w,t.h);t.ctx.drawImage(im,0,0,t.w,t.h);
+    touch(t);queueSave();e.target.value='';
+  };
+  im.src=URL.createObjectURL(f);
+};
+
+/* ---------- Simpan otomatis ke game ---------- */
+let tm=null;const backed={};
+function queueSave(){clearTimeout(tm);st('Menyimpan otomatis...');tm=setTimeout(saveNow,1200)}
+function saveNow(){
+  if(!txd)return;
+  try{
+    const dirty=txd.texs.filter(t=>t.dirty);
+    if(!dirty.length){st('Tidak ada perubahan');return}
+    const out=buildTXD(txd),e=txd.e,secs=Math.ceil(out.length/2048);
+    if(secs>e.sz)throw new Error('Hasil ('+secs+' sektor) lebih besar dari slot ('+e.sz+')');
+    if(!backed[e.name]){Android.save('backup_'+e.name,b64(txd.u8));backed[e.name]=1}
+    const buf=new Uint8Array(secs*2048);buf.set(out);
+    wr(img.path,e.off*2048,buf);
+    dirty.forEach(t=>t.dirty=false);
+    st('Tersimpan ke game ✓ '+new Date().toLocaleTimeString());
+  }catch(err){st('Gagal simpan: '+err.message)}
+}
+$('saveNow').onclick=saveNow;
+
+/* ---------- Folder game & daftar ---------- */
+function renderList(){
+  const q=$('q').value.trim().toLowerCase();
+  const L=img.ents.filter(e=>e.name.endsWith('.dff')&&e.name.includes(q)).slice(0,120);
+  $('list').innerHTML='';
+  L.forEach(e=>{
+    const b=document.createElement('button'),n=e.name.replace('.dff','');
+    b.textContent=n;b.onclick=()=>loadChar(n);$('list').appendChild(b);
+  });
+  if(!L.length)$('list').textContent='Tidak ada hasil';
+}
+$('q').oninput=renderList;
+function openList(p){
+  try{st('Membaca '+p+'...');openImg(p);renderList();st('Siap: '+img.ents.length+' entri. Pilih karakter.')}
+  catch(e){st('Gagal: '+e.message)}
+}
+function init(){
+  $('conn').hidden=true;$('main').hidden=false;
+  const files=[];
+  ['models',''].forEach(d=>{
+    if(files.length)return;
+    const j=Android.list(d);if(j.startsWith('ERR'))return;
+    JSON.parse(j).forEach(f=>{if(!f.d&&/\.img$/i.test(f.n))files.push((d?d+'/':'')+f.n)});
+  });
+  if(!files.length){
+    st('Tidak ada file .img. Pilih folder utama game (yang berisi models/gta3.img).');
+    $('main').hidden=true;$('conn').hidden=false;return;
+  }
+  files.sort((a,b)=>(/gta3/i.test(b)?1:0)-(/gta3/i.test(a)?1:0));
+  $('imgsel').innerHTML=files.map(f=>'<option>'+f+'</option>').join('');
+  $('imgsel').onchange=()=>openList($('imgsel').value);
+  openList(files[0]);
+}
+window.onFolder=init;
+$('pick').onclick=()=>Android.pickFolder();
+$('repick').onclick=()=>Android.pickFolder();
+if(Android.hasFolder())init();else{$('conn').hidden=false;st('Belum terhubung ke folder game')}
+
+rd3.setAnimationLoop(()=>{ctl.update();rd3.render(scene,cam)});
+</script></body></html>
